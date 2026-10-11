@@ -1,0 +1,15 @@
+include: package:flutter_lints/flutter.yaml
+
+analyzer:
+  exclude:
+    - build/**
+  errors:
+    todo: ignore
+
+linter:
+  rules:
+    # Fire-and-forget futures must be wrapped in unawaited(...) explicitly.
+    unawaited_futures: true
+    avoid_print: true
+    prefer_final_locals: true
+    use_build_context_synchronously: true

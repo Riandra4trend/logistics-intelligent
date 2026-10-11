@@ -1,0 +1,25 @@
+# LiteLLM proxy in front of the Gemini API (PRD: "calls go through LiteLLM with rate limiting and caching").
+# The backend speaks the OpenAI-compatible API to http://litellm:4000/v1 with LITELLM_MASTER_KEY.
+model_list:
+  - model_name: gemini-3.5-flash-lite          # reroute explanations, weekly report, customer drafts
+    litellm_params:
+      model: gemini/gemini-3.5-flash-lite
+      api_key: os.environ/GEMINI_API_KEY
+      rpm: 15
+  - model_name: gemini-3.8-flash               # "Ask ops" function calling, network explanations
+    litellm_params:
+      model: gemini/gemini-3.8-flash
+      api_key: os.environ/GEMINI_API_KEY
+      rpm: 10
+
+litellm_settings:
+  num_retries: 1
+  request_timeout: 20
+  cache: true
+  cache_params:
+    type: local
+    ttl: 3600
+  drop_params: true
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

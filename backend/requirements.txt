@@ -1,0 +1,22 @@
+# Core API
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.9
+pydantic-settings>=2.5
+email-validator>=2.2
+python-multipart>=0.0.12
+sqlalchemy>=2.0.35
+alembic>=1.13
+psycopg[binary]>=3.2
+httpx>=0.27
+pyjwt>=2.9
+# Optimization, geo and ML
+numpy>=2.0
+ortools>=9.11
+h3>=4.1
+scikit-learn>=1.5
+lightgbm>=4.5
+pillow>=10.4
+# Messaging (optional at runtime: only used when NATS_URL is set)
+nats-py>=2.9
+tzdata>=2024.1

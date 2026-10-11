@@ -1,0 +1,217 @@
+# Logistics Intelligent — full stack.
+#
+#   cp .env.example .env            # then adjust secrets
+#   docker compose up -d --build    # core: PostGIS, NATS, API, worker, web  → http://localhost:8080
+#
+# Optional profiles (heavier, need an OSM extract):
+#   docker compose --profile routing up -d      # OSRM car + motorbike (MLD) — run infra/osrm/prepare.sh first
+#   docker compose --profile valhalla up -d     # Valhalla (motorcycle costing, isochrones, exclude_polygons)
+#   docker compose --profile llm up -d          # LiteLLM proxy for Gemini (set GEMINI_API_KEY, LLM_ENABLED=true)
+#   docker compose --profile geocoding up -d    # Nominatim on the same OSM extract
+#   docker compose --profile trackers up -d     # Traccar for hardware GPS trackers
+# Without them the API falls back to its calibrated haversine travel model and template explanations.
+
+x-backend-env: &backend-env
+  ENV: prod
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-lg}:${POSTGRES_PASSWORD:-lg-dev-password}@postgres:5432/${POSTGRES_DB:-logistics}
+  SECRET_KEY: ${SECRET_KEY:?set SECRET_KEY in .env}
+  PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+  API_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:8080}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:5173}
+  INTEGRATION_API_KEY: ${INTEGRATION_API_KEY:-change-me}
+  OMS_SECRETS: ${OMS_SECRETS:-}            # JSON map provider → HMAC secret (see .env.example)
+  NATS_URL: nats://nats:4222
+  ROUTING_PROVIDER: ${ROUTING_PROVIDER:-auto}
+  OSRM_CAR_URL: ${OSRM_CAR_URL:-}
+  OSRM_MOTORBIKE_URL: ${OSRM_MOTORBIKE_URL:-}
+  OSRM_MAX_TABLE_SIZE: "10000"
+  VALHALLA_URL: ${VALHALLA_URL:-}
+  GEOCODER: ${GEOCODER:-builtin}
+  NOMINATIM_URL: ${NOMINATIM_URL:-}
+  LLM_ENABLED: ${LLM_ENABLED:-false}
+  LLM_BASE_URL: ${LLM_BASE_URL:-http://litellm:4000/v1}
+  LLM_API_KEY: ${LITELLM_MASTER_KEY:-sk-change-me}
+  WHATSAPP_PROVIDER: ${WHATSAPP_PROVIDER:-log}
+  WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+  WHATSAPP_PHONE_NUMBER_ID: ${WHATSAPP_PHONE_NUMBER_ID:-}
+  EMAIL_PROVIDER: ${EMAIL_PROVIDER:-log}
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-587}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-logistics@localhost}
+  SMTP_STARTTLS: ${SMTP_STARTTLS:-true}
+  NETWORK_NIGHTLY_ENABLED: ${NETWORK_NIGHTLY_ENABLED:-true}
+  NETWORK_NIGHTLY_HOUR: ${NETWORK_NIGHTLY_HOUR:-1}
+  WEATHER_PROVIDER: ${WEATHER_PROVIDER:-none}
+  BMKG_URL: ${BMKG_URL:-}
+  STORAGE_DIR: /app/data/uploads
+  MODEL_DIR: /app/data/models
+  MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-}
+
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lg-dev-password}
+      POSTGRES_DB: ${POSTGRES_DB:-logistics}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lg} -d ${POSTGRES_DB:-logistics}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  nats:
+    image: nats:2.10-alpine
+    command: ["-c", "/etc/nats/nats.conf"]
+    volumes:
+      - ./infra/nats/nats.conf:/etc/nats/nats.conf:ro
+      - natsdata:/data
+    ports:
+      - "1883:1883"   # MQTT for GPS devices / IoT gateways
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    # several workers for throughput (quick-commerce allocation, GPS ingest); WebSocket events reach every
+    # worker through the NATS bridge, stock reservations are protected by PostgreSQL row locks
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "${API_WORKERS:-4}",
+              "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      <<: *backend-env
+      SOLVER_PROCESSES: "1"          # per API worker (OR-Tools runs in its own process)
+      SCHEDULER_ENABLED: "false"     # periodic tasks run in the worker
+      RUN_JOBS_IN_PROCESS: "true"    # start plan/forecast jobs immediately (claimed atomically)
+      RUN_MIGRATIONS: "true"
+      SEED_DEMO: ${SEED_DEMO:-false}
+      SEED_LIVE: ${SEED_LIVE:-}
+    volumes:
+      - appdata:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      nats:
+        condition: service_started
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.worker"]
+    environment:
+      <<: *backend-env
+      SCHEDULER_ENABLED: "true"
+      RUN_JOBS_IN_PROCESS: "true"
+      RUN_MIGRATIONS: "false"
+    volumes:
+      - appdata:/app/data
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      dockerfile: ../infra/web/Dockerfile
+      additional_contexts:
+        webinfra: ./infra/web
+      args:
+        VITE_MAP_STYLE_URL: ${VITE_MAP_STYLE_URL:-https://tiles.openfreemap.org/styles/liberty}
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- optional: routing engines
+  osrm-car:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["routing"]
+    command: ["osrm-routed", "--algorithm", "mld", "--max-table-size", "10000", "/data/car/region.osrm"]
+    volumes:
+      - ./infra/osrm/data:/data:ro
+    ports:
+      - "5001:5000"
+    restart: unless-stopped
+
+  osrm-motorbike:
+    image: ghcr.io/project-osrm/osrm-backend:v5.27.1
+    profiles: ["routing"]
+    command: ["osrm-routed", "--algorithm", "mld", "--max-table-size", "10000", "/data/motorbike/region.osrm"]
+    volumes:
+      - ./infra/osrm/data:/data:ro
+    ports:
+      - "5002:5000"
+    restart: unless-stopped
+
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    profiles: ["valhalla"]
+    environment:
+      tile_urls: ${OSM_PBF_URL:-https://download.geofabrik.de/asia/indonesia/java-latest.osm.pbf}
+      use_tiles_ignore_pbf: "True"
+      build_elevation: "False"
+      build_admins: "True"
+      build_time_zones: "True"
+      server_threads: "4"
+    volumes:
+      - valhalla:/custom_files
+    ports:
+      - "8002:8002"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- optional: Gemini via LiteLLM
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    profiles: ["llm"]
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-change-me}
+    volumes:
+      - ./infra/litellm/config.yaml:/app/config.yaml:ro
+    ports:
+      - "4000:4000"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------- optional: geocoding & trackers
+  nominatim:
+    image: mediagis/nominatim:4.5
+    profiles: ["geocoding"]
+    environment:
+      PBF_URL: ${OSM_PBF_URL:-https://download.geofabrik.de/asia/indonesia/java-latest.osm.pbf}
+      IMPORT_STYLE: address
+      NOMINATIM_PASSWORD: ${NOMINATIM_PASSWORD:-nominatim-dev}
+    volumes:
+      - nominatim:/var/lib/postgresql/16/main
+    shm_size: 1gb
+    ports:
+      - "8088:8080"
+    restart: unless-stopped
+
+  traccar:
+    image: traccar/traccar:6.6
+    profiles: ["trackers"]
+    volumes:
+      - ./infra/traccar/traccar.xml:/opt/traccar/conf/traccar.xml:ro
+    ports:
+      - "8082:8082"
+      - "5055:5055"   # OsmAnd / phone trackers
+      - "5023:5023"   # GT06 devices
+      - "5027:5027"   # Teltonika devices
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  natsdata:
+  appdata:
+  valhalla:
+  nominatim:

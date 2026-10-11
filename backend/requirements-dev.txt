@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.3
+ruff>=0.6
+# Optional benchmarks / forecasting backends (code falls back gracefully when absent)
+pyvrp>=0.10

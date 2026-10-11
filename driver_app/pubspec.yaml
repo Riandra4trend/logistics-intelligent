@@ -1,0 +1,64 @@
+name: driver_app
+description: >-
+  Android driver (kurir) app for Logistics Intelligent Delivery & Fleet
+  Optimization: today's route, proof of delivery, offline outbox and on-duty
+  GPS tracking.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  # Lower bounds come from geolocator 14 / maplibre_gl 0.27 (Flutter >= 3.29,
+  # Dart >= 3.7) and flutter_secure_storage 10 / Android minSdk 24 defaults
+  # (Flutter >= 3.35). Use the current Flutter stable.
+  sdk: ">=3.9.0 <4.0.0"
+  flutter: ">=3.35.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+
+  # Must be compatible with the version flutter_localizations pins
+  # (0.20.2 on Flutter 3.35, ^0.20.3 on later stables).
+  intl: ^0.20.2
+
+  # State management
+  provider: ^6.1.2
+
+  # Networking (JSON + multipart POD upload)
+  dio: ^5.9.0
+
+  # Offline store (outbox, route cache, kv)
+  sqflite: ^2.4.1
+  path: ^1.9.0
+  path_provider: ^2.1.5
+
+  # Settings + secure token storage
+  shared_preferences: ^2.5.3
+  flutter_secure_storage: ^10.0.0
+
+  # On-duty GPS (Android foreground service) and runtime permissions
+  geolocator: ^14.0.2
+  permission_handler: ^12.0.1
+  connectivity_plus: ^7.0.0
+
+  # Proof of delivery
+  image_picker: ^1.1.2
+  signature: ^6.0.0
+
+  # Navigation hand-off, tel:, wa.me
+  url_launcher: ^6.3.1
+
+  uuid: ^4.5.1
+
+  # Route map. ALL MapLibre usage lives in lib/src/ui/widgets/route_map.dart.
+  maplibre_gl: ^0.27.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

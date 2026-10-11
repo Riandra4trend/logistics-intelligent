@@ -1,0 +1,21 @@
+[project]
+name = "logistics-intelligent-backend"
+version = "1.0.0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "I", "UP", "SIM", "RUF"]
+ignore = ["E702", "RUF046", "RUF007", "E501", "B008", "SIM108", "RUF001", "RUF002", "RUF003", "RUF012", "B904", "SIM105", "UP017", "RUF005", "SIM102", "B023", "E731", "SIM117", "B905", "RUF015"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]
